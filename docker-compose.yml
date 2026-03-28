@@ -1,0 +1,127 @@
+version: "3.9"
+
+# ══════════════════════════════════════════════════════════════════════════════
+# AetherCommerce — Docker Compose
+# Full stack: FastAPI backend · React frontend (Nginx) · PostgreSQL · Redis
+# ══════════════════════════════════════════════════════════════════════════════
+
+services:
+
+  # ── PostgreSQL ─────────────────────────────────────────────────────────────
+  db:
+    image: postgres:16-alpine
+    container_name: aether_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER:     ${POSTGRES_USER:-aether}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aethersecret}
+      POSTGRES_DB:       ${POSTGRES_DB:-aethercommerce}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-aether}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - aether_net
+
+  # ── Redis (session caching, task queue) ────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: aether_redis
+    restart: unless-stopped
+    command: redis-server --requirepass ${REDIS_PASSWORD:-aetherredis}
+    volumes:
+      - redis_data:/data
+    networks:
+      - aether_net
+
+  # ── FastAPI Backend ────────────────────────────────────────────────────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: aether_backend
+    restart: unless-stopped
+    environment:
+      DATABASE_URL:        postgresql://${POSTGRES_USER:-aether}:${POSTGRES_PASSWORD:-aethersecret}@db:5432/${POSTGRES_DB:-aethercommerce}
+      REDIS_URL:           redis://:${REDIS_PASSWORD:-aetherredis}@redis:6379/0
+      JWT_SECRET:          ${JWT_SECRET:-change-me-in-production-please}
+      DEV_MODE:            ${DEV_MODE:-false}
+      BTC_NODE_URL:        ${BTC_NODE_URL:-http://bitcoin:8332}
+      BTC_RPC_USER:        ${BTC_RPC_USER:-rpcuser}
+      BTC_RPC_PASS:        ${BTC_RPC_PASS:-rpcpassword}
+      LND_URL:             ${LND_URL:-https://lnd:8080}
+      LND_MACAROON:        ${LND_MACAROON:-}
+      XMR_WALLET_RPC:      ${XMR_WALLET_RPC:-http://monero:18082/json_rpc}
+      STELLAR_HORIZON:     ${STELLAR_HORIZON:-https://horizon.stellar.org}
+      STELLAR_RECEIVE_ADDR: ${STELLAR_RECEIVE_ADDR:-GXXXPLACEHOLDER}
+      ETH_API_URL:         ${ETH_API_URL:-https://api.etherscan.io/api}
+      ETHERSCAN_API_KEY:   ${ETHERSCAN_API_KEY:-}
+      POW_INITIAL_DIFFICULTY: ${POW_INITIAL_DIFFICULTY:-4}
+      PRICE_POLL_INTERVAL: ${PRICE_POLL_INTERVAL:-60}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    networks:
+      - aether_net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ── React Frontend (Nginx) ─────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: ${VITE_API_URL:-/api}
+    container_name: aether_frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "3000:80"
+    networks:
+      - aether_net
+
+  # ── Traefik (optional TLS reverse proxy) ──────────────────────────────────
+  traefik:
+    image: traefik:v3.0
+    container_name: aether_traefik
+    restart: unless-stopped
+    command:
+      - "--api.insecure=true"
+      - "--providers.docker=true"
+      - "--entrypoints.web.address=:80"
+      - "--entrypoints.websecure.address=:443"
+      - "--certificatesresolvers.letsencrypt.acme.tlschallenge=true"
+      - "--certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:-admin@aethercommerce.io}"
+      - "--certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json"
+    ports:
+      - "80:80"
+      - "443:443"
+      - "8080:8080"    # Traefik dashboard
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - letsencrypt:/letsencrypt
+    networks:
+      - aether_net
+    profiles:
+      - production    # only start with: docker-compose --profile production up
+
+# ── Volumes ────────────────────────────────────────────────────────────────
+volumes:
+  pg_data:
+  redis_data:
+  letsencrypt:
+
+# ── Networks ───────────────────────────────────────────────────────────────
+networks:
+  aether_net:
+    driver: bridge
