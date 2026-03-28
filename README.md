@@ -249,7 +249,3 @@ frontend/src/
 
 ---
 
-## Licence
-
-MIT — free to use, modify, and deploy.
-Build something sovereign.
